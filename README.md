@@ -2,6 +2,8 @@
 
 Checks `.unitypackage` files for dangerous code **before** they are imported. Unity 2022.3 and Unity 6.
 
+![The import window: two dangerous files are unticked, and files are marked New, Already here or Overwrites](Documentation~/import-window.png)
+
 ## Install
 **With VCC or ALCOM (recommended)**
 1. Add the listing: [open the listing page](https://frosty704.github.io/vpm/) and press **Add to VCC**, or paste `https://frosty704.github.io/vpm/index.json` under Settings > Packages > Add Repository.
@@ -23,6 +25,10 @@ The first time it runs, it lists files already in `Assets` that look dangerous. 
 | Green, LOW RISK | Common and harmless on its own | Yes |
 
 A file gets the colour of its worst finding. **Show what it uses** lists the programs it starts and the websites in it. Parts that are only known while it runs are shown as `{name}`.
+
+Clicking a file shows why it got its colour:
+
+![Details of a dangerous script, with the exact command it would run](Documentation~/file-details.png)
 
 ## The import window
 It replaces Unity's own. Nothing is in your project until you press Import, and closing the window cancels.
