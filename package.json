@@ -1,0 +1,24 @@
+{
+  "name": "dev.frosty704.import-guard",
+  "displayName": "Import Guard",
+  "version": "1.3.0",
+  "unity": "2022.3",
+  "description": "A safer .unitypackage import window: finds dangerous code first, filters by file type, avoids GUID clashes and imports several packages at once.",
+  "author": {
+    "name": "Frostyx",
+    "url": "https://github.com/Frosty704"
+  },
+  "dependencies": {
+    "com.unity.nuget.mono-cecil": "1.11.4",
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
+  },
+  "documentationUrl": "https://github.com/Frosty704/import-guard#readme",
+  "changelogUrl": "https://github.com/Frosty704/import-guard/blob/main/CHANGELOG.md",
+  "legacyFolders": {
+    "Packages\\local.import-guard": ""
+  },
+  "license": "MIT"
+}
