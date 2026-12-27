@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using UnityEditor;
 
 namespace ImportGuard
 {
@@ -13,8 +14,20 @@ namespace ImportGuard
 
         public readonly object Item;
         public readonly Package Package;
-        public readonly string Path, ExistingPath, Source, PreviewPath, Type, Guid;
-        public readonly bool IsFolder, NotInPackage, Exists, Conflict, Unchanged;
+        /// <summary>Where the package says it goes, and where Unity would put it: next to nothing you have, or on top of yours.</summary>
+        public readonly string Original, UnityPath;
+        public readonly string ExistingPath, Source, PreviewPath, Type, Guid;
+        public readonly bool IsFolder, NotInPackage, Exists, Unchanged;
+        readonly bool _unityConflict;
+
+        // Filled in by Place.
+        /// <summary>Where it goes, before any new IDs. Files you already have stay where yours is.</summary>
+        public string Path { get; private set; }
+        /// <summary>Where a new copy of it would go. Null for a folder that is left out.</summary>
+        public string Placed { get; private set; }
+        /// <summary>A different file is already there.</summary>
+        public bool Conflict { get; private set; }
+        public bool KeptFolders;
         public readonly long Size;
 
         public FileReport Report;
@@ -34,9 +47,14 @@ namespace ImportGuard
         /// <summary>Every ID mentioned in this file or its import settings.</summary>
         public List<string> References => _references ??= Ids.Find(Source, Type);
 
+        List<string> _mentions, _includes;
+        /// <summary>Places in Assets that this code file names.</summary>
+        public List<string> Mentions => _mentions ??= Place.Mentions(this, out _includes);
+        public List<string> Includes => Mentions == null ? null : _includes;
+
         string _lockId;
         /// <summary>For locked Poiyomi shaders: the material ID in the shader's name.</summary>
-        public string LockId => (_lockId ??= File.Exists(Source) ? Plan.LockIdOf(Source, Path) ?? "" : "") == "" ? null : _lockId;
+        public string LockId => (_lockId ??= File.Exists(Source) ? Plan.LockIdOf(Source, Original) ?? "" : "") == "" ? null : _lockId;
         public readonly string NewLockId = System.Guid.NewGuid().ToString("N");
 
         bool? _udon;
@@ -48,20 +66,41 @@ namespace ImportGuard
             Item = item;
             Package = package;
             Guid = Get<string>("guid") ?? "";
-            Path = Get<string>("destinationAssetPath");
-            if (string.IsNullOrEmpty(Path)) Path = Get<string>("exportedAssetPath") ?? "";
-            Path = Path.Replace('\\', '/');
+            Original = (Get<string>("exportedAssetPath") ?? "").Replace('\\', '/');
+            UnityPath = (Get<string>("destinationAssetPath") ?? "").Replace('\\', '/');
+            if (UnityPath.Length == 0) UnityPath = Original;
+            if (Original.Length == 0) Original = UnityPath;
             ExistingPath = Get<string>("existingAssetPath") ?? "";
             PreviewPath = Get<string>("previewPath");
             Source = Get<string>("sourceFolder") + "/asset";
             IsFolder = Get<bool>("isFolder");
             Exists = Get<bool>("exists");
-            Conflict = Get<bool>("pathConflict");
+            _unityConflict = Get<bool>("pathConflict");
+            SetPlace(UnityPath);
             // Unity also lists files that are only in the project. It never imports ProjectVersion.txt either.
-            NotInPackage = Get<bool>("projectAsset") || Path == "ProjectSettings/ProjectVersion.txt";
+            NotInPackage = Get<bool>("projectAsset") || UnityPath == "ProjectSettings/ProjectVersion.txt";
             Unchanged = IsFolder ? Exists : !Get<bool>("assetChanged");
-            Type = TypeOf(Path, IsFolder);
+            Type = TypeOf(UnityPath, IsFolder);
             if (!IsFolder && File.Exists(Source)) Size = new FileInfo(Source).Length;
+        }
+
+        public void SetPlace(string place)
+        {
+            Placed = place;
+            Path = Exists || place == null ? UnityPath : place;
+            Conflict = Path == UnityPath ? _unityConflict : File.Exists(Path) && AssetDatabase.AssetPathToGUID(Path) != Guid;
+        }
+
+        /// <summary>For the same file after unpacking the package again.</summary>
+        public void TakeOver(PackageFile before)
+        {
+            Ticked = before.Ticked && CanTick;
+            Blocked = before.Blocked;
+            Outcome = before.Outcome;
+            NewGuid = before.NewGuid;
+            NewPath = before.NewPath;
+            TwiceIn = before.TwiceIn;
+            SetPlace(before.Placed);
         }
 
         T Get<T>(string field) => (T)Field(field).GetValue(Item);
@@ -109,7 +148,7 @@ namespace ImportGuard
         public static string Kind(string type) => Kinds.TryGetValue(type, out var k) ? k : "";
 
         /// <summary>Your project has a different file with the same ID.</summary>
-        public bool SameId => ExistingPath.Length > 0 && ExistingPath != Path && !Exists;
+        public bool SameId => ExistingPath.Length > 0 && ExistingPath != UnityPath && !Exists;
         /// <summary>Importing this the normal way overwrites something, or mixes it up with something.</summary>
         public bool Clashes => !IsFolder && !Unchanged && Type != Settings && (SameId || Conflict || Exists || TwiceIn != null);
         /// <summary>Nothing in your project has this place or this ID yet.</summary>
@@ -136,13 +175,13 @@ namespace ImportGuard
         {
             get
             {
-                if (Ticked && Outcome != Outcome.Normal) return Note + (NewPath != null && NewPath != Path ? " It goes to " + NewPath : "");
-                return Unchanged ? "This is already in your project, so there is nothing to import."
+                if (Ticked && Outcome != Outcome.Normal) return Note;
+                return Unchanged ? $"This is already in your project, at {Path}, so there is nothing to import."
                     : Type == Settings ? "Overwrites your project's own settings. Unticked unless you want that."
                     : TwiceIn != null ? $"{TwiceIn} has a different file with the same ID or the same place. The one imported last wins, unless you pick Keep both."
                     : SameId ? $"Your project already uses this ID for {ExistingPath}. Unity would point this package at that file instead. Keep both prevents it."
                     : Conflict ? "Your project has a different file in this place. It would be overwritten."
-                    : Exists ? "Your project has another version of this file. It would be overwritten." : "This isn't in your project yet.";
+                    : Exists ? $"Your project has another version of this file, at {Path}. It would be overwritten there." : KeptFolders ? "This isn't in your project yet. It keeps its folders, because another file with this name goes in the same place." : "This isn't in your project yet.";
             }
         }
 

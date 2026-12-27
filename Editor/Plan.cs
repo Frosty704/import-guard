@@ -66,7 +66,7 @@ namespace ImportGuard
                     continue;
                 }
                 string path = moveTo(f);
-                while (taken.ContainsKey(path)) path = InSubfolder(path, f.Package.Name, taken);
+                while (taken.ContainsKey(path) || File.Exists(path)) path = InSubfolder(path, f.Package.Name, taken);
                 Set(f, Outcome.NewId, NewId(), path, "This is a separate copy with its own ID.");
                 taken[path] = f;
                 if (!byId.ContainsKey(f.Guid)) byId[f.Guid] = f;
@@ -114,6 +114,8 @@ namespace ImportGuard
                 if (Mode == Duplicates.Copy) f.NewGuid = newIds.TryGetValue(f.Guid, out var id) ? id : newIds[f.Guid] = NewId();
                 else if (AssetDatabase.IsValidFolder(f.Path)) f.NewGuid = AssetDatabase.AssetPathToGUID(f.Path);
                 else if (f.SameId) f.NewGuid = NewId();
+
+            foreach (var f in packages.SelectMany(p => p.Folders)) if (f.NewGuid == f.Guid) f.NewGuid = null;
         }
 
         static void Set(PackageFile f, Outcome outcome, string guid, string path, string note)
@@ -158,7 +160,7 @@ namespace ImportGuard
         {
             var shared = new HashSet<PackageFile>();
             var byId = packages.SelectMany(p => p.Files).ToLookup(f => f.Guid);
-            var queue = new Queue<PackageFile>(packages.SelectMany(p => p.Files).Where(f => IsCode(f) || InSpecialFolder(f.Path)));
+            var queue = new Queue<PackageFile>(packages.SelectMany(p => p.Files).Where(f => IsCode(f) || InSpecialFolder(f.Original)));
             while (queue.Count > 0)
             {
                 var f = queue.Dequeue();
@@ -183,29 +185,36 @@ namespace ImportGuard
 
         // ---- Places ----
 
-        /// <summary>"Assets/Creator/Outfit/..." becomes "Assets/Creator/Outfit 2/...".</summary>
+        /// <summary>"Assets/Creator/Outfit/..." becomes "Assets/Creator/Outfit 2/...". In a place you chose yourself, only when "Outfit" is there already.</summary>
         static Func<PackageFile, string> CopyFolders(List<PackageFile> copies)
         {
             var bases = new Dictionary<string, KeyValuePair<string, string>>(StringComparer.OrdinalIgnoreCase);
-            string Top(string path) { var parts = path.Split('/'); return parts.Length > 2 ? parts[0] + "/" + parts[1] : ""; }
+            string root = Place.Target ?? "Assets";
+            // The first folder below the place everything goes into.
+            string Top(string path)
+            {
+                int start = path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase) ? root.Length + 1 : path.IndexOf('/') + 1, slash = path.IndexOf('/', start);
+                return slash < 0 ? "" : path.Substring(0, slash);
+            }
 
-            foreach (var group in copies.GroupBy(f => Top(f.Path), StringComparer.OrdinalIgnoreCase))
+            foreach (var group in copies.GroupBy(f => Top(f.Placed), StringComparer.OrdinalIgnoreCase))
             {
                 if (group.Key.Length == 0) continue;
                 string common = null;
                 foreach (var f in group)
                 {
-                    string folder = f.Path.Substring(0, f.Path.LastIndexOf('/'));
+                    string folder = Place.Parent(f.Placed);
                     common ??= folder;
                     while (!(folder + "/").StartsWith(common + "/", StringComparison.OrdinalIgnoreCase)) common = common.Substring(0, common.LastIndexOf('/'));
                 }
-                bases[group.Key] = new KeyValuePair<string, string>(common, FreeFolder(common));
+                bases[group.Key] = new KeyValuePair<string, string>(common, Place.Changed && !Directory.Exists(common) ? common : FreeFolder(common));
             }
             return f =>
             {
-                string top = Top(f.Path);
-                if (top.Length > 0) return bases[top].Value + f.Path.Substring(bases[top].Key.Length);
-                return FreeFolder("Assets/" + f.Package.Name) + f.Path.Substring(f.Path.LastIndexOf('/'));
+                string top = Top(f.Placed);
+                if (top.Length > 0) return bases[top].Value + f.Placed.Substring(bases[top].Key.Length);
+                if (Place.Changed) return f.Placed; // You chose to have it directly in this folder.
+                return FreeFolder("Assets/" + f.Package.Name) + "/" + Place.Name(f.Placed);
             };
         }
 
@@ -219,7 +228,7 @@ namespace ImportGuard
         }
 
         /// <summary>The file keeps its name, because Unity complains when an asset's name and file name differ.</summary>
-        static string Free(PackageFile f, Dictionary<string, PackageFile> taken) => IsFree(f.Path, taken) ? f.Path : InSubfolder(f.Path, f.Package.Name, taken);
+        static string Free(PackageFile f, Dictionary<string, PackageFile> taken) => IsFree(f.Placed, taken) ? f.Placed : InSubfolder(f.Placed, f.Package.Name, taken);
 
         static bool IsFree(string path, Dictionary<string, PackageFile> taken) => !taken.ContainsKey(path) && !File.Exists(path) && !Directory.Exists(path);
 

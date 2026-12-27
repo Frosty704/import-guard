@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 (2026-12-27)
+- Import into the folder you dropped the package on, or any other folder in `Assets`.
+- Leave out folders you don't need, such as the maker's name.
+- **Goes to** and the file list show where everything really ends up.
+- Warnings for code that looks for files in their old folder, and for folders where imported files wouldn't work.
+
 ## 1.3.0 (2026-12-26)
 - First public release.
 - Added **Tick only new files** and a warning when a new file needs one that was left out.

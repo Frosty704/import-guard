@@ -14,6 +14,7 @@ namespace ImportGuard
         public string FilePath, Name;
         public Array Items; // Unity's own list, handed back when importing.
         public object Origin; // Asset Store info, Unity 6 only.
+        public string DroppedOn; // The folder it was dropped on in the Project window, if any.
         public List<PackageFile> All, Files, Folders;
         long _size;
         DateTime _written;
@@ -27,9 +28,9 @@ namespace ImportGuard
             All = items.Cast<object>().Select(i => new PackageFile(i, this)).Where(f => !f.NotInPackage).ToList();
             // A folder only gets its own row when the package has nothing inside it.
             var parents = new HashSet<string>();
-            foreach (var f in All) for (int i = f.Path.LastIndexOf('/'); i > 0 && parents.Add(f.Path.Substring(0, i)); i = f.Path.LastIndexOf('/', i - 1)) { }
-            Folders = All.Where(f => f.IsFolder && parents.Contains(f.Path)).ToList();
-            Files = All.Where(f => !f.IsFolder || !parents.Contains(f.Path)).ToList();
+            foreach (var f in All) for (int i = f.Original.LastIndexOf('/'); i > 0 && parents.Add(f.Original.Substring(0, i)); i = f.Original.LastIndexOf('/', i - 1)) { }
+            Folders = All.Where(f => f.IsFolder && parents.Contains(f.Original)).ToList();
+            Files = All.Where(f => !f.IsFolder || !parents.Contains(f.Original)).ToList();
         }
     }
 
@@ -46,6 +47,7 @@ namespace ImportGuard
         static readonly FieldInfo s_window, s_items, s_packagePath, s_origin;
         static readonly MethodInfo s_clear, s_unpack, s_import, s_importWithOrigin, s_cancel;
         static readonly List<Package> s_arrived = new List<Package>();
+        static readonly Dictionary<string, string> s_droppedOn = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>A package is open or being imported, so scripts must not reload yet.</summary>
         public static bool Busy => ImportWindow.IsOpen || Importer.Running || s_arrived.Count > 0;
@@ -74,6 +76,23 @@ namespace ImportGuard
             EditorApplication.update += Watch;
             // Opening several packages at once makes Unity forget all but the last. This runs just before each one is replaced.
             AssetDatabase.importPackageStarted += _ => Collect();
+#if UNITY_6000_3_OR_NEWER
+            DragAndDrop.AddDropHandlerV2((EntityId _, string path, bool perform) => Dropped(path, perform));
+#else
+            DragAndDrop.AddDropHandler((int _, string path, bool perform) => Dropped(path, perform));
+#endif
+        }
+
+        /// <summary>Remembers the folder, because Unity forgets it. Unity still handles the drop itself.</summary>
+        static DragAndDropVisualMode Dropped(string path, bool perform)
+        {
+            if (perform && !string.IsNullOrEmpty(path))
+            {
+                string folder = AssetDatabase.IsValidFolder(path) ? path : Place.Parent(path);
+                foreach (string file in DragAndDrop.paths.Where(p => p.EndsWith(".unitypackage", StringComparison.OrdinalIgnoreCase)))
+                    s_droppedOn[Path.GetFullPath(file)] = folder;
+            }
+            return DragAndDropVisualMode.None;
         }
 
         /// <summary>Takes the pending package out of Unity's window.</summary>
@@ -90,6 +109,9 @@ namespace ImportGuard
         {
             var package = new Package { FilePath = Path.GetFullPath(path), Name = Path.GetFileNameWithoutExtension(path), Items = items, Origin = origin };
             package.Stamp();
+            // Dropping on Assets itself, or outside it, means the usual place.
+            if (s_droppedOn.TryGetValue(package.FilePath, out string folder) && folder.StartsWith("Assets/")) package.DroppedOn = folder;
+            s_droppedOn.Remove(package.FilePath);
             return package;
         }
 

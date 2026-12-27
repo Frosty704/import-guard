@@ -20,6 +20,11 @@ namespace ImportGuard
         readonly HashSet<Severity> _onlyLevels = new HashSet<Severity>();
         HashSet<PackageFile> _new;
         int _emptyLinks; // Ticked files that use a file you left out and don't have.
+        List<PackageFile> _lost = new List<PackageFile>(); // Ticked code that looks for files in their old place.
+        string _droppedOn, _goesTo, _goesNote, _targetWarning;
+        List<List<string>> _chains = new List<List<string>>();
+        Action _later; // Changes to the layout wait for the next one, or Unity's GUI gets confused halfway.
+        Vector2 _chainScroll;
         List<TypeRow> _types;
         FileTree _tree;
         SearchField _searchField;
@@ -41,7 +46,7 @@ namespace ImportGuard
         {
             bool open = IsOpen;
             var window = GetWindow<ImportWindow>(true, "Import Unity Package");
-            window.minSize = new Vector2(820, 560);
+            window.minSize = new Vector2(820, 620);
             window.Load(open && window._packages != null ? window._packages.Where(p => packages.All(n => n.FilePath != p.FilePath)).Concat(packages).ToList() : packages, packages);
         }
 
@@ -53,17 +58,77 @@ namespace ImportGuard
             _onlyTypes.Clear();
             _onlyLevels.Clear();
             _search = "";
-            if (packages.Count == added.Count) Plan.Mode = Duplicates.Normal;
+            bool fresh = packages.Count == added.Count;
+            if (fresh)
+            {
+                Plan.Mode = Duplicates.Normal;
+                Place.Reset();
+            }
+            _droppedOn = added.Select(p => p.DroppedOn).LastOrDefault(d => d != null) ?? (fresh ? null : _droppedOn);
             foreach (var f in added.SelectMany(p => p.Files)) f.Ticked = f.CanTick && f.Status > 0 && !f.Blocked && f.Type != PackageFile.Settings;
-            Plan.FindTwins(packages);
-            _new = FindNew();
+            _chains = packages.Select(Place.Chain).Where(c => c.Count > 0).GroupBy(c => c[c.Count - 1], StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+            Place.Apply(packages); // Also finds the folders that can't be left out.
+            if (fresh && _droppedOn != null && EditorPrefs.GetBool(UseDropped)) Place.SetTarget(_droppedOn, packages);
 
             _types = _files.GroupBy(f => f.Type).Select(g => new TypeRow { Name = g.Key, Files = g.ToList() }).OrderByDescending(t => t.Files.Count).ThenBy(t => t.Name).ToList();
             _tree = new FileTree(this);
             _searchField = new SearchField();
+            PlacesChanged();
+        }
+
+        const string UseDropped = "ImportGuard.UseDroppedFolder";
+
+        /// <param name="folder">Null for the package's own place.</param>
+        internal void SetTarget(string folder)
+        {
+            if (folder == null || folder == _droppedOn) EditorPrefs.SetBool(UseDropped, folder != null);
+            Place.SetTarget(folder, _packages);
+            PlacesChanged();
+        }
+
+        internal void KeepFolder(string folder, bool keep)
+        {
+            Place.Keep(folder, keep);
+            PlacesChanged();
+        }
+
+        void PlacesChanged()
+        {
+            Place.Apply(_packages);
+            Plan.FindTwins(_packages);
+            _new = FindNew();
             Refilter();
             _tree.ExpandAll();
             TicksChanged();
+        }
+
+        static string Where(List<PackageFile> stay)
+        {
+            string places = string.Join(", ", stay.Select(f => string.Join("/", f.Original.Split('/').Take(2))).Distinct().Take(3));
+            bool one = stay.Count == 1;
+            return Place.Changed ? $"{stay.Count} file{S(stay.Count)} only work{(one ? "s" : "")} in {places}, so {(one ? "it goes" : "they go")} there." : $"{stay.Count} file{S(stay.Count)} go{(one ? "es" : "")} into {places}.";
+        }
+
+        /// <summary>Sums up in one line where the ticked files end up.</summary>
+        void SumUp()
+        {
+            _lost = Place.Lost(_files);
+            _targetWarning = Place.TargetWarning(_files);
+            var wanted = _files.Where(f => Importer.Wanted(f) && f.Type != PackageFile.Settings).ToList();
+            var yours = wanted.Where(f => f.Exists && f.Outcome == Outcome.Normal).ToList();
+            var stay = wanted.Except(yours).Where(f => Place.IsFixed(f.Original)).ToList();
+            string shared = null;
+            foreach (var f in wanted.Except(yours).Except(stay))
+            {
+                string folder = Place.Parent(f.FinalPath);
+                shared ??= folder;
+                while (!(folder + "/").StartsWith(shared + "/", StringComparison.OrdinalIgnoreCase)) shared = Place.Parent(shared);
+            }
+            _goesTo = shared != null ? shared + "/" : yours.Count + stay.Count > 0 ? "" : "Nothing is ticked.";
+            var notes = new List<string>();
+            if (yours.Count > 0) notes.Add($"{yours.Count} file{S(yours.Count)} you already have {(yours.Count == 1 ? "is" : "are")} overwritten where yours {(yours.Count == 1 ? "is" : "are")} now." + (Place.Changed ? " Pick Separate copy for a second one here." : ""));
+            if (stay.Count > 0) notes.Add(Where(stay));
+            _goesNote = string.Join(" ", notes);
         }
 
         internal void SetMode(Duplicates mode)
@@ -109,7 +174,7 @@ namespace ImportGuard
         }
 
         internal bool Shown(PackageFile f) => (_onlyTypes.Count == 0 || _onlyTypes.Contains(f.Type)) && (_onlyLevels.Count == 0 || _onlyLevels.Contains(f.Level))
-            && (_search.Length == 0 || f.Path.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0);
+            && (_search.Length == 0 || f.Path.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0 || f.Original.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0);
 
         internal void Refilter()
         {
@@ -149,6 +214,7 @@ namespace ImportGuard
                 if (Plan.Mode == Duplicates.Copy) Store.Progress("what can be copied", 0.5f);
                 Plan.Make(_packages);
                 _emptyLinks = CountEmptyLinks();
+                SumUp();
             }
             finally { Store.ClearProgress(); }
             _tree.Count();
@@ -172,7 +238,11 @@ namespace ImportGuard
 
         void OnDestroy()
         {
-            if (!_finished && _packages != null) foreach (var p in _packages) PackageGate.Cancel(p);
+            if (!_finished && _packages != null)
+            {
+                foreach (var p in _packages) PackageGate.Cancel(p);
+                Place.Reset();
+            }
             if (_preview != null) DestroyImmediate(_preview);
         }
 
@@ -184,11 +254,18 @@ namespace ImportGuard
         void OnGUI()
         {
             if (_files == null) { Close(); return; } // Unity reloaded scripts while this was open.
+            if (_later != null && Event.current.type == EventType.Layout)
+            {
+                var change = _later;
+                _later = null;
+                change();
+            }
 
             int red = _files.Count(f => f.Blocked), yellow = _files.Count(f => f.Level == Severity.Check);
             Gui.Title(red > 0 ? $"{Names}: {red} dangerous file{S(red)}" : Names, red > 0);
             if (red > 0) Gui.Text("The red files are unticked. Nothing has been imported and none of this code has run. If you don't fully trust the seller, press Cancel.");
 
+            DrawPlace();
             DrawDuplicates();
             HandleDrop();
             DrawToolbar(red, yellow);
@@ -199,6 +276,103 @@ namespace ImportGuard
             }
             DrawDetails();
             DrawBottom();
+        }
+
+        void DrawPlace()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("Import into:", GUILayout.Width(145));
+                bool other = Place.Target != null && Place.Target != _droppedOn;
+                Choice(Place.Target == null, new GUIContent("Package's own place", "Where the maker put it, straight in Assets."), () => SetTarget(null));
+                using (new EditorGUI.DisabledScope(_droppedOn == null))
+                    Choice(Place.Target != null && !other, _droppedOn == null ? new GUIContent("Folder you dropped it on", "Drop a package on a folder in the Project window to use this.")
+                        : new GUIContent("Dropped on: " + Short(_droppedOn), _droppedOn), () => SetTarget(_droppedOn));
+                Choice(other, other ? new GUIContent("Other: " + Short(Place.Target), Place.Target) : new GUIContent("Other folder...", "Pick any folder in Assets."), PickFolder);
+                GUILayout.FlexibleSpace();
+            }
+
+            var extra = Place.LeftOut.Where(f => !_chains.Any(c => c.Contains(f, StringComparer.OrdinalIgnoreCase))).OrderBy(f => f).ToList();
+            int lines = _chains.Count + (extra.Count > 0 ? 1 : 0);
+            if (lines > 0)
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label(new GUIContent("Folders to keep:", "Untick a folder to leave it out. What is in it moves one level up."), GUILayout.Width(145));
+                    if (lines > 3) _chainScroll = EditorGUILayout.BeginScrollView(_chainScroll, GUILayout.Height(66));
+                    using (new EditorGUILayout.VerticalScope())
+                    {
+                        foreach (var chain in _chains) DrawFolders(chain, "/", Place.Name);
+                        if (extra.Count > 0) DrawFolders(extra, "", f => f.Substring(7));
+                    }
+                    if (lines > 3) EditorGUILayout.EndScrollView();
+                }
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("Goes to:", GUILayout.Width(145));
+                using (new EditorGUILayout.VerticalScope())
+                {
+                    if (_goesTo.Length > 0) GUILayout.Label(_goesTo, Bold);
+                    if (_goesNote.Length > 0) GUILayout.Label(_goesNote, EditorStyles.wordWrappedMiniLabel);
+                }
+            }
+            if (_targetWarning != null) EditorGUILayout.HelpBox(_targetWarning, MessageType.Warning);
+            if (_lost.Count > 0)
+                EditorGUILayout.HelpBox($"{_lost.Count} code file{S(_lost.Count)} look{(_lost.Count == 1 ? "s" : "")} for other files by their folder, and may not find them in the new place: {string.Join(", ", _lost.Take(3).Select(f => Place.Name(f.Path)))}{(_lost.Count > 3 ? "..." : "")}. The package's own place is safer for this one.", MessageType.Warning);
+            GUILayout.Space(4);
+        }
+
+        static GUIStyle s_bold;
+        static GUIStyle Bold => s_bold ??= new GUIStyle(EditorStyles.boldLabel) { wordWrap = true };
+
+        static string Short(string folder)
+        {
+            string name = folder.Substring(folder.IndexOf('/') + 1);
+            return name.Length <= 34 ? name : "..." + name.Substring(name.Length - 32);
+        }
+
+        void Choice(bool on, GUIContent label, Action choose)
+        {
+            // Picking "Other" again opens the folder picker again.
+            if (GUILayout.Toggle(on, label, "Button") != on && (!on || choose == PickFolder)) _later = choose;
+        }
+
+        void PickFolder()
+        {
+            string picked = EditorUtility.OpenFolderPanel("Import into", Place.Target ?? _droppedOn ?? "Assets", "");
+            if (string.IsNullOrEmpty(picked)) return;
+            string folder = Place.InProject(picked);
+            if (folder == null) EditorUtility.DisplayDialog("Import Guard", "Pick a folder inside this project's Assets folder.", "OK");
+            else SetTarget(folder == "Assets" ? null : folder);
+        }
+
+        /// <summary>One tick box for each folder, on as many lines as needed.</summary>
+        void DrawFolders(List<string> folders, string between, Func<string, string> name)
+        {
+            float room = position.width - 175, used = 0;
+            EditorGUILayout.BeginHorizontal();
+            for (int i = 0; i < folders.Count; i++)
+            {
+                string folder = folders[i], needed = Place.WhyNeeded(folder);
+                bool keep = !Place.LeftOut.Contains(folder);
+                var label = new GUIContent(name(folder), needed ?? (keep ? "Untick to leave this folder out. What is in it moves one level up." : "Left out. Tick to keep this folder."));
+                float width = EditorStyles.toggle.CalcSize(label).x + 6;
+                if (used > 0 && used + width + 12 > room)
+                {
+                    GUILayout.FlexibleSpace();
+                    EditorGUILayout.EndHorizontal();
+                    EditorGUILayout.BeginHorizontal();
+                    used = 0;
+                }
+                using (new EditorGUI.DisabledScope(needed != null))
+                    if (GUILayout.Toggle(keep, label, GUILayout.Width(Mathf.Min(width, room))) != keep) _later = () => KeepFolder(folder, !keep);
+                used += width;
+                if (between.Length == 0 || i == folders.Count - 1) continue;
+                GUILayout.Label(between, GUILayout.Width(10));
+                used += 14;
+            }
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.EndHorizontal();
         }
 
         string Names => _packages.Count == 1 ? _packages[0].Name : $"{_packages.Count} packages";
@@ -362,14 +536,15 @@ namespace ImportGuard
         {
             var f = _tree.Selected;
             if (f == null) return;
-            _detailScroll = EditorGUILayout.BeginScrollView(_detailScroll, GUILayout.Height(f.Level >= Severity.Low ? 190 : 100));
+            _detailScroll = EditorGUILayout.BeginScrollView(_detailScroll, GUILayout.Height(f.Level >= Severity.Low ? 180 : 100));
             using (new EditorGUILayout.HorizontalScope())
             {
                 var preview = Preview(f);
                 if (preview != null) GUI.DrawTexture(GUILayoutUtility.GetRect(84, 84, GUILayout.ExpandWidth(false)), preview, ScaleMode.ScaleToFit);
                 using (new EditorGUILayout.VerticalScope())
                 {
-                    GUILayout.Label(f.Path + (_packages.Count > 1 ? $"  ({f.Package.Name})" : ""), EditorStyles.wordWrappedLabel);
+                    GUILayout.Label(f.FinalPath + (_packages.Count > 1 ? $"  ({f.Package.Name})" : ""), EditorStyles.wordWrappedLabel);
+                    if (f.FinalPath != f.Original) GUILayout.Label("In the package: " + f.Original, EditorStyles.wordWrappedMiniLabel);
                     GUILayout.Label($"{PackageFile.Bytes(f.Size)}. {f.StateHelp}" + (f.Report == null ? " Nothing suspicious found." : ""), EditorStyles.wordWrappedMiniLabel);
                 }
             }
@@ -410,7 +585,7 @@ namespace ImportGuard
         /// <summary>The folder tree. Only holds files that pass the filters, so ticking a folder only changes what you can see.</summary>
         internal class FileTree : TreeView
         {
-            class Node : TreeViewItem { public PackageFile File; public int Ticked, Total; }
+            class Node : TreeViewItem { public PackageFile File; public int Ticked, Total; public readonly HashSet<string> CanLeaveOut = new HashSet<string>(); }
 
             static Texture2D s_folder, s_package;
             readonly ImportWindow _window;
@@ -462,6 +637,9 @@ namespace ImportGuard
                     {
                         id = Id(prefix + f.Path), displayName = f.Path.Substring(slash + 1), File = f, icon = f.IsFolder ? s_folder : InternalEditorUtility.GetIconForFile(f.Path)
                     });
+                    if (f.Exists || Place.IsFixed(f.Original)) continue;
+                    foreach (string original in Place.FoldersAbove(f.Original))
+                        if (Place.WhyNeeded(original) == null && Place.Folder(original) is string now && folders.TryGetValue(prefix + (several ? "/" : "") + now, out var node)) node.CanLeaveOut.Add(original);
                 }
                 Sort(root);
                 SetupDepthsFromParentsAndChildren(root);
@@ -495,6 +673,8 @@ namespace ImportGuard
             {
                 var node = (Node)args.item;
                 var row = args.rowRect;
+                if (node.CanLeaveOut.Count > 0 && GUI.Button(new Rect(row.xMax - 82, row.y + 1, 78, row.height - 2), new GUIContent("Leave out", "Leaves out this folder. What is in it moves one level up. You can undo it under Folders to keep."), EditorStyles.miniButton))
+                    _window._later = () => { foreach (string folder in node.CanLeaveOut) Place.Keep(folder, false); _window.PlacesChanged(); };
 
                 using (new EditorGUI.DisabledScope(node.Total == 0))
                 {

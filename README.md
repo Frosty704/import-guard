@@ -39,6 +39,20 @@ It replaces Unity's own. Nothing is in your project until you press Import, and 
 - **Project settings** in a package start unticked too.
 - **Several packages:** open or drop as many as you like, also onto the window. They are listed together and imported one after another.
 
+### Choosing where it goes
+![Importing into the folder the package was dropped on, with two of its folders left out](Documentation~/choose-folder.png)
+
+- **Import into:** the package's own place, the folder you dropped it on in the Project window, or any other folder in `Assets`. It remembers whether you last used the dropped folder.
+- **Folders to keep:** untick the parent folders you don't need. What is in them moves one level up. **Leave out** in the list does the same for any other folder.
+- **Goes to** and the list show the final place. Click a file to see its full path and its path in the package.
+
+Some things keep their place:
+- Files you already have are updated where they are now, wherever that is. Pick **Separate copy** for a second set in the new folder.
+- Folders that only work directly in `Assets`, such as `Gizmos` and `Plugins`.
+- `Editor` and `Resources` folders, and folders with an `.asmdef`, can be moved but not left out.
+
+If two files would end up in the same place, the second one keeps the folder that tells them apart.
+
 ### Files you already have
 **Tick only new files** ticks what your project doesn't have yet and unticks the rest, so nothing is replaced. It covers the whole package, also what a filter hides. If you also want to skip a type, such as `.txt`, untick it afterwards.
 
@@ -67,7 +81,7 @@ With a free API key, both show their result in the window. Without one, they ope
 
 ## What it can't do
 - If a package contains project settings, Unity shows its own "complete project" warning first. **Import** there only opens this window.
-- A script that finds its files by folder path instead of ID uses the original, not the copy.
+- A script that finds its files by folder path instead of ID uses the original, not the copy. If you import into another folder it may find nothing. The window warns about scripts and shaders where it can see this.
 - It looks for known patterns. Well-hidden code can get past it. Green or a clean VirusTotal result doesn't prove a file is safe.
 - Files added while Unity is **closed** run once at the next start, and are quarantined after that.
 - `Packages/` (VCC, Package Manager) isn't watched, so VRChat SDK updates don't break. A `.unitypackage` that writes there is still checked.

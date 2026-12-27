@@ -12,18 +12,17 @@ namespace ImportGuard
 {
     /// <summary>
     /// Imports the opened packages one after another, because Unity throws away the unpacked files of all others when one is done.
-    /// For new IDs it writes a changed package into Temp and lets Unity import that, so Unity's own importer does all the work.
+    /// For new IDs and other folders it writes a changed package into Temp and lets Unity import that, so Unity's own importer does all the work.
     /// </summary>
     internal static class Importer
     {
         const string Changed = "Temp/ImportGuard";
 
-        class Ticks { public bool Ticked, Blocked; public PackageFile Planned; }
-
         static List<Package> s_all;
         static Queue<Package> s_waiting;
         static Dictionary<Package, Dictionary<string, string>> s_maps;
         static List<string> s_problems;
+        static HashSet<string> s_brought; // Places the packages before this one have filled.
         static List<KeyValuePair<PackageFile, Dictionary<string, string>>> s_check;
         static int s_done;
         static bool s_unityBusy;
@@ -43,9 +42,10 @@ namespace ImportGuard
         {
             Plan.Make(packages);
             s_all = packages;
-            s_maps = packages.ToDictionary(p => p, p => Plan.Mode == Duplicates.Normal ? null : Plan.MapFor(p, packages));
+            s_maps = packages.ToDictionary(p => p, p => Plan.Mode != Duplicates.Normal ? Plan.MapFor(p, packages) : p.Files.Any(f => Wanted(f) && f.FinalPath != f.UnityPath) ? new Dictionary<string, string>() : null);
             s_waiting = new Queue<Package>(packages.Where(p => p.Files.Any(Wanted)));
             s_problems = new List<string>();
+            s_brought = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             s_check = new List<KeyValuePair<PackageFile, Dictionary<string, string>>>();
             s_done = 0;
             s_unityBusy = false;
@@ -85,50 +85,48 @@ namespace ImportGuard
         static void Hand(Package package)
         {
             Store.Progress(package.Name, 0.1f);
-            var wanted = package.Files.ToDictionary(f => f.Guid + f.Path, f => f);
+            var before = package.All;
+            var planned = package.Files.Where(Wanted).ToList();
 
             if (!Directory.Exists(Path.GetDirectoryName(package.All[0].Source)))
             {
                 // An earlier import removed the unpacked files.
                 if (package.ChangedOnDisk) throw new InvalidOperationException("the file changed after it was checked. Open it again.");
-                Reload(package, PackageGate.Unpack(package.FilePath), wanted);
+                Reload(package, PackageGate.Unpack(package.FilePath), before);
             }
 
             if (s_maps[package] != null)
             {
                 string changed = Rewrite(package, s_maps[package]);
                 var items = PackageGate.Unpack(changed);
-                if (items == null || items.Length == 0) throw new InvalidOperationException("the copy with new IDs could not be read.");
-                package.Items = items;
+                if (items == null || items.Length == 0) throw new InvalidOperationException("the prepared copy could not be read.");
                 package.SetItems(items);
+                var plan = planned.ToDictionary(f => NewId(f, s_maps[package]), f => f);
                 foreach (var f in package.Files)
                 {
                     f.Ticked = true;
-                    // Unity's own verdict, right before importing: nothing of yours may be in the way.
-                    if (f.Type != PackageFile.Settings && !f.IsFolder && !f.Unchanged && (f.Exists || f.Conflict || f.SameId))
+                    // Unity's own verdict, right before importing: nothing of yours may be in the way that the window didn't mention.
+                    if (f.Type == PackageFile.Settings || f.IsFolder || f.Unchanged) continue;
+                    bool mentioned = Plan.Mode == Duplicates.Normal && (s_brought.Contains(f.Path) || plan.TryGetValue(f.Guid, out var p) && f.Path == p.Path
+                        && (!f.Exists || p.Exists) && (!f.Conflict || p.Conflict) && (!f.SameId || p.SameId));
+                    if (!mentioned && (f.Exists || f.Conflict || f.SameId))
                         throw new InvalidOperationException($"{f.Path} would overwrite something, so it was stopped.");
                 }
             }
             PackageFile.WriteTicks(package.Files, package.Folders);
             PackageGate.Import(package);
+            s_brought.UnionWith(planned.Select(f => f.FinalPath));
         }
 
-        static void Reload(Package package, Array items, Dictionary<string, PackageFile> before)
+        static void Reload(Package package, Array items, List<PackageFile> before)
         {
             if (items == null) throw new InvalidOperationException("the file could not be read again.");
             package.SetItems(items);
-            foreach (var f in package.Files)
-                if (before.TryGetValue(f.Guid + f.Path, out var old))
-                {
-                    f.Ticked = old.Ticked && f.CanTick;
-                    f.Blocked = old.Blocked;
-                    f.Outcome = old.Outcome;
-                    f.NewGuid = old.NewGuid;
-                    f.NewPath = old.NewPath;
-                }
+            var old = before.ToDictionary(f => f.Guid + f.Original, f => f);
+            foreach (var f in package.All) if (old.TryGetValue(f.Guid + f.Original, out var o)) f.TakeOver(o);
         }
 
-        // ---- A package with new IDs ----
+        // ---- A package with new IDs or places ----
 
         static string Rewrite(Package package, Dictionary<string, string> map)
         {
@@ -152,21 +150,21 @@ namespace ImportGuard
                 }
                 for (int n = 0; n < files.Count; n++)
                 {
-                    if (n % 50 == 0) Store.Progress(package.Name + " (new IDs)", (float)n / files.Count);
+                    if (n % 50 == 0) Store.Progress(package.Name + " (preparing)", (float)n / files.Count);
                     var f = files[n];
                     var ids = map;
                     // Two shaders can't share a name, and a locked shader's name holds the ID of its material.
                     if (f.LockId != null && f.Outcome == Outcome.NewId && !map.ContainsKey(f.LockId)) ids = new Dictionary<string, string>(map) { [f.LockId] = f.NewLockId };
 
                     byte[] content = null;
-                    if (File.Exists(f.Source) && Ids.CanHoldIds(f.Type) && f.Type != PackageFile.Settings && f.Size < 1 << 30)
+                    if (ids.Count > 0 && File.Exists(f.Source) && Ids.CanHoldIds(f.Type) && f.Type != PackageFile.Settings && f.Size < 1 << 30)
                     {
                         content = File.ReadAllBytes(f.Source);
                         if (Ids.Swap(content, ids) == 0) content = null;
                         else if (f.Blocked) trusted.Add(new FileReport { path = f.FinalPath, sha256 = Sha(content) }); // You allowed this file; only its IDs changed.
                     }
                     WriteEntry(gzip, NewId(f, map), f.FinalPath, content, f.Size, Meta(f, map), f.IsFolder ? null : f.Source, f.PreviewPath);
-                    if (f.Outcome != Outcome.Normal && !f.IsFolder) s_check.Add(new KeyValuePair<PackageFile, Dictionary<string, string>>(f, map));
+                    if ((f.Outcome != Outcome.Normal || f.FinalPath != f.UnityPath) && !f.IsFolder) s_check.Add(new KeyValuePair<PackageFile, Dictionary<string, string>>(f, map));
                 }
                 gzip.Write(new byte[1024], 0, 1024);
             }
@@ -180,16 +178,17 @@ namespace ImportGuard
         {
             if (!File.Exists(f.Source + ".meta")) return null;
             var meta = File.ReadAllBytes(f.Source + ".meta");
-            Ids.Swap(meta, map);
+            if (map.Count > 0) Ids.Swap(meta, map);
             return meta;
         }
 
         /// <summary>Where a folder ends up, going by a file inside it.</summary>
         static string FolderPath(PackageFile folder, List<PackageFile> files)
         {
-            var inside = files.FirstOrDefault(f => f.Outcome == Outcome.NewId && f.Path.StartsWith(folder.Path + "/", StringComparison.OrdinalIgnoreCase));
-            if (Plan.Mode != Duplicates.Copy || inside == null) return folder.Path;
-            string rest = inside.Path.Substring(folder.Path.Length);
+            if (folder.Placed == null) return null; // Left out.
+            var inside = files.FirstOrDefault(f => f.Outcome == Outcome.NewId && f.Placed.StartsWith(folder.Placed + "/", StringComparison.OrdinalIgnoreCase));
+            if (Plan.Mode != Duplicates.Copy || inside == null) return folder.Placed;
+            string rest = inside.Placed.Substring(folder.Placed.Length);
             return inside.FinalPath.EndsWith(rest, StringComparison.Ordinal) ? inside.FinalPath.Substring(0, inside.FinalPath.Length - rest.Length) : null;
         }
 
@@ -243,7 +242,6 @@ namespace ImportGuard
         static void Finish()
         {
             EditorApplication.update -= Next;
-            var mode = Plan.Mode;
             try
             {
                 if (s_check.Count > 0) Verify();
@@ -252,8 +250,9 @@ namespace ImportGuard
             catch (Exception e) { Debug.LogException(e); s_problems.Add("The result could not be checked: " + e.Message); }
 
             var problems = s_problems;
-            s_all = null; s_waiting = null; s_maps = null; s_problems = null; s_check = null;
+            s_all = null; s_waiting = null; s_maps = null; s_problems = null; s_check = null; s_brought = null;
             Plan.Mode = Duplicates.Normal;
+            Place.Reset();
             if (problems.Count > 0)
             {
                 Debug.LogError("[Import Guard] " + string.Join("\n", problems));
@@ -261,18 +260,20 @@ namespace ImportGuard
             }
         }
 
-        /// <summary>Reads the imported files back: every one has its new ID, and none still points at an old one.</summary>
+        /// <summary>Reads the imported files back: every one has its new ID and place, and none still points at an old one.</summary>
         static void Verify()
         {
-            int moved = 0, links = 0;
+            int renewed = 0, moved = 0, links = 0;
             foreach (var pair in s_check)
             {
                 var f = pair.Key;
                 var map = pair.Value;
                 string id = NewId(f, map);
-                if (AssetDatabase.GUIDToAssetPath(id) != f.FinalPath) { s_problems.Add($"{f.FinalPath} did not get its new ID."); continue; }
-                if (f.Outcome == Outcome.NewId) moved++;
-                if (!Ids.CanHoldIds(f.Type)) continue;
+                // When something is overwritten, Unity decides which ID stays.
+                bool overwrites = f.Outcome == Outcome.Normal && (f.SameId || f.Conflict || f.TwiceIn != null);
+                if (overwrites ? !File.Exists(f.FinalPath) : AssetDatabase.GUIDToAssetPath(id) != f.FinalPath) { s_problems.Add($"{f.FinalPath} did not arrive as planned."); continue; }
+                if (f.Outcome == Outcome.NewId) renewed++; else moved++;
+                if (map.Count == 0 || !Ids.CanHoldIds(f.Type)) continue;
 
                 var old = new HashSet<string>(map.Keys);
                 var back = new HashSet<string>(map.Values);
@@ -287,7 +288,9 @@ namespace ImportGuard
                     if (string.IsNullOrEmpty(AssetDatabase.GUIDToAssetPath(link))) s_problems.Add($"{f.FinalPath} points at a file that isn't there.");
                 }
             }
-            Debug.Log($"[Import Guard] {moved} file(s) got a new ID. Checked {links} link(s) between them, {(s_problems.Count == 0 ? "all fine" : s_problems.Count + " problem(s)")}.");
+            string result = s_problems.Count == 0 ? "all fine" : s_problems.Count + " problem(s)";
+            if (renewed > 0) Debug.Log($"[Import Guard] {renewed} file(s) got a new ID. Checked {links} link(s) between them, {result}.");
+            if (moved > 0) Debug.Log($"[Import Guard] {moved} file(s) went to another place than the package says, {result}.");
         }
     }
 }
