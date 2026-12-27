@@ -30,6 +30,18 @@ Clicking a file shows why it got its colour:
 
 ![Details of a dangerous script, with the exact command it would run](Documentation~/file-details.png)
 
+### Paranoid mode
+For people who want to judge the code themselves without opening every file. Press **Paranoid** in the toolbar, then point at a `.cs` file:
+
+![Pointing at a script lists its imports and nine lines to check, one of them red](Documentation~/paranoid.png)
+
+- **Imports:** every `using`, with a note on the powerful ones. Also names written out in full without an import, and imports used under another name.
+- **Lines to check:** anything that could be part of an attack, with its line number: programs, internet, files, reflection, native calls, hidden data, code that runs by itself, clipboard, logins, invisible characters and more.
+- Text that was split up or disguised also shows what it really says, as `[reads as: ...]`.
+- **Click the file** for the whole list. Point at a line there to see why it's listed. **Copy list** copies it as text.
+
+It's a wide net on purpose, so most lines in it are normal. It never changes a file's colour or tick. It only covers `.cs` files, not DLLs, and a script with nothing listed isn't proven safe.
+
 ## The import window
 It replaces Unity's own. Nothing is in your project until you press Import, and closing the window cancels.
 

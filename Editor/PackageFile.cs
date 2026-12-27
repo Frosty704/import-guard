@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using UnityEditor;
 
 namespace ImportGuard
@@ -51,6 +52,17 @@ namespace ImportGuard
         /// <summary>Places in Assets that this code file names.</summary>
         public List<string> Mentions => _mentions ??= Place.Mentions(this, out _includes);
         public List<string> Includes => Mentions == null ? null : _includes;
+
+        Task<Audit> _audit;
+        /// <summary>For paranoid mode. Null while it is still being read in the background.</summary>
+        public Audit Audit
+        {
+            get
+            {
+                _audit ??= Task.Run(() => ImportGuard.Audit.Read(Source));
+                return _audit.IsCompleted ? _audit.Result : null;
+            }
+        }
 
         string _lockId;
         /// <summary>For locked Poiyomi shaders: the material ID in the shader's name.</summary>

@@ -34,6 +34,17 @@ namespace ImportGuard
         string _previewOf;
         bool _finished;
 
+        // Paranoid mode.
+        const string ParanoidKey = "ImportGuard.Paranoid";
+        internal bool _paranoid;
+        internal PackageFile _hover;
+        PackageFile _hoverNow;
+        Rect _hoverRow;
+        Vector2 _mouse = new Vector2(-1, -1), _origin;
+        Rect _treeArea;
+        double _hoverSince;
+        const double HoverDelay = 0.3;
+
         internal static Func<int, bool> ConfirmDanger = count => EditorUtility.DisplayDialog($"Import {count} dangerous file{S(count)}?",
             "Unity will run this code with full access to your PC and accounts. These exact files won't be flagged again in this project.", "Import anyway", "Go back");
 
@@ -52,6 +63,8 @@ namespace ImportGuard
 
         void Load(List<Package> packages, List<Package> added)
         {
+            _paranoid = EditorPrefs.GetBool(ParanoidKey);
+            wantsMouseMove = wantsMouseEnterLeaveWindow = true;
             _packages = packages;
             _files = packages.SelectMany(p => p.Files).ToList();
             _finished = false;
@@ -251,9 +264,31 @@ namespace ImportGuard
 
         static string S(int count) => count == 1 ? "" : "s";
 
+        internal void SetParanoid(bool on)
+        {
+            _paranoid = on;
+            EditorPrefs.SetBool(ParanoidKey, on);
+            Repaint();
+        }
+
+        void TrackMouse()
+        {
+            var type = Event.current.type;
+            _origin = GUIUtility.GUIToScreenPoint(Vector2.zero);
+            if (type == EventType.MouseLeaveWindow) _mouse = new Vector2(-1, -1);
+            else if (type == EventType.MouseMove || type == EventType.MouseDrag || type == EventType.MouseUp || type == EventType.ScrollWheel) _mouse = Event.current.mousePosition;
+            else
+            {
+                if (type == EventType.Repaint) _hoverNow = null;
+                return;
+            }
+            if (_paranoid) Repaint();
+        }
+
         void OnGUI()
         {
             if (_files == null) { Close(); return; } // Unity reloaded scripts while this was open.
+            TrackMouse();
             if (_later != null && Event.current.type == EventType.Layout)
             {
                 var change = _later;
@@ -272,10 +307,13 @@ namespace ImportGuard
             using (new EditorGUILayout.HorizontalScope(GUILayout.ExpandHeight(true)))
             {
                 DrawTypes();
-                _tree.OnGUI(GUILayoutUtility.GetRect(100, 9999, 100, 9999));
+                var area = GUILayoutUtility.GetRect(100, 9999, 100, 9999);
+                if (Event.current.type == EventType.Repaint) _treeArea = area;
+                _tree.OnGUI(area);
             }
             DrawDetails();
             DrawBottom();
+            DrawHover();
         }
 
         void DrawPlace()
@@ -463,6 +501,11 @@ namespace ImportGuard
                 if (search != _search) { _search = search; Refilter(); }
 
                 GUILayout.Space(6);
+                var old = GUI.backgroundColor;
+                if (_paranoid) GUI.backgroundColor = Gui.Colour(Severity.Check);
+                if (GUILayout.Toggle(_paranoid, new GUIContent("Paranoid", "For reading along yourself. Point at a .cs file to see its imports and every line that could possibly be misused, or click it for the whole list. It doesn't change any colours or ticks."), EditorStyles.toolbarButton, GUILayout.Width(70)) != _paranoid) SetParanoid(!_paranoid);
+                GUI.backgroundColor = old;
+                GUILayout.Space(6);
                 if (GUILayout.Button(all ? "Tick all" : "Tick shown", EditorStyles.toolbarButton, GUILayout.Width(84))) TickShown(true);
                 if (GUILayout.Button(all ? "Untick all" : "Untick shown", EditorStyles.toolbarButton, GUILayout.Width(84))) TickShown(false);
             }
@@ -536,7 +579,9 @@ namespace ImportGuard
         {
             var f = _tree.Selected;
             if (f == null) return;
-            _detailScroll = EditorGUILayout.BeginScrollView(_detailScroll, GUILayout.Height(f.Level >= Severity.Low ? 180 : 100));
+            bool audit = _paranoid && f.Type == ".cs";
+            float height = audit ? Mathf.Clamp(position.height * 0.36f, 180, 420) : f.Level >= Severity.Low ? 180 : 100;
+            _detailScroll = EditorGUILayout.BeginScrollView(_detailScroll, GUILayout.Height(height));
             using (new EditorGUILayout.HorizontalScope())
             {
                 var preview = Preview(f);
@@ -548,8 +593,35 @@ namespace ImportGuard
                     GUILayout.Label($"{PackageFile.Bytes(f.Size)}. {f.StateHelp}" + (f.Report == null ? " Nothing suspicious found." : ""), EditorStyles.wordWrappedMiniLabel);
                 }
             }
+            if (audit) AuditView.Full(f, _detailScroll.y, height);
             if (f.Report != null) Gui.Report(f.Report);
             EditorGUILayout.EndScrollView();
+        }
+
+        /// <summary>Called for every row of the list that is drawn.</summary>
+        void RowDrawn(PackageFile f, Rect row)
+        {
+            if (!_paranoid || f.Type != ".cs" || Event.current.type != EventType.Repaint || !_treeArea.Contains(_mouse)) return;
+            var place = new Rect(GUIUtility.GUIToScreenPoint(row.position) - _origin, row.size);
+            if (!place.Contains(_mouse)) return;
+            _hoverNow = f;
+            _hoverRow = place;
+        }
+
+        void DrawHover()
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            if (_hoverNow != _hover)
+            {
+                _hover = _hoverNow;
+                _hoverSince = EditorApplication.timeSinceStartup;
+                if (_hover == null) return;
+                _ = _hover.Audit; // Starts reading, so it is usually ready in time.
+                rootVisualElement.schedule.Execute(Repaint).StartingIn((long)(HoverDelay * 1000) + 30);
+            }
+            // The selected file already has its whole list below.
+            if (_hover == null || _hover == _tree.Selected || EditorApplication.timeSinceStartup - _hoverSince < HoverDelay) return;
+            AuditView.Popup(_hover, _hoverRow, position.size);
         }
 
         Texture2D Preview(PackageFile f)
@@ -673,6 +745,7 @@ namespace ImportGuard
             {
                 var node = (Node)args.item;
                 var row = args.rowRect;
+                if (node.File != null) _window.RowDrawn(node.File, row);
                 if (node.CanLeaveOut.Count > 0 && GUI.Button(new Rect(row.xMax - 82, row.y + 1, 78, row.height - 2), new GUIContent("Leave out", "Leaves out this folder. What is in it moves one level up. You can undo it under Folders to keep."), EditorStyles.miniButton))
                     _window._later = () => { foreach (string folder in node.CanLeaveOut) Place.Keep(folder, false); _window.PlacesChanged(); };
 

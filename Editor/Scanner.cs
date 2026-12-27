@@ -52,13 +52,13 @@ namespace ImportGuard
     /// </summary>
     internal static class Scanner
     {
-        const long MaxSourceBytes = 8 * 1024 * 1024;
+        internal const long MaxSourceBytes = 8 * 1024 * 1024;
         const int DllChunk = 8 * 1024 * 1024, DllOverlap = 4096;
-        static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
-        [Flags] enum Trait { None = 0, Runs = 1, Network = 2, AutoRun = 4, UserFolders = 8 }
+        [Flags] internal enum Trait { None = 0, Runs = 1, Network = 2, AutoRun = 4, UserFolders = 8 }
 
-        class Rule
+        internal class Rule
         {
             public readonly Severity InSource, InDll;
             public readonly Trait Trait;
@@ -79,7 +79,7 @@ namespace ImportGuard
         const string UsesShell = "Uses Windows command-line tools", MentionsShell = "Mentions a Windows command-line tool";
         const string StartsPrograms = "Starts other programs", StartsAlone = "Starts programs by itself, without you clicking anything", UsesInternet = "Uses the internet";
 
-        static readonly Rule[] Rules =
+        internal static readonly Rule[] Rules =
         {
             // Things an avatar, prop or world package has no reason to contain.
             // The name has to be used as a command: "powershell", powershell.exe, powershell -x, cmd /c.
@@ -215,6 +215,15 @@ namespace ImportGuard
             report.Add(loadsCode ? Danger : Low, loadsCode ? "Makes the script compiler run extra code" : "Changes script compiler options");
         }
 
+        internal static string ReadSource(string file)
+        {
+            // StreamReader follows the byte order mark, like the compiler does (UTF-16 scripts are valid C#).
+            string text;
+            using (var reader = new StreamReader(file, Encoding.UTF8, true)) text = reader.ReadToEnd();
+            // C# also ends a line, and so a // comment, at these.
+            return Regex.Replace(text, @"\r\n?|[\u0085\u2028\u2029]", "\n");
+        }
+
         static void CheckSource(string file, FileReport report)
         {
             if (new FileInfo(file).Length > MaxSourceBytes)
@@ -222,12 +231,7 @@ namespace ImportGuard
                 report.Add(Danger, "Is a script far too big to be normal");
                 return;
             }
-            // StreamReader follows the byte order mark, like the compiler does (UTF-16 scripts are valid C#).
-            string text;
-            using (var reader = new StreamReader(file, Encoding.UTF8, true)) text = reader.ReadToEnd();
-            // C# also ends a line, and so a // comment, at these.
-            text = Regex.Replace(text, @"\r\n?|[\u0085\u2028\u2029]", "\n");
-
+            string text = ReadSource(file);
             string code = Untangle(text, out bool unsure);
             if (unsure) code += "\n" + text;
             var traits = Match(code, false, report);
@@ -331,18 +335,49 @@ namespace ImportGuard
         /// <param name="unsure">A comment or string runs across an #if or #endif, which can fool this into dropping real code. Check the raw text too.</param>
         static string Untangle(string text, out bool unsure)
         {
+            int[] lines = null;
+            return Untangle(text, out unsure, ref lines);
+        }
+
+        /// <param name="lines">The line number of every character, or null when nobody needs them.</param>
+        internal static string Untangle(string text, out bool unsure, ref int[] lines)
+        {
             bool crossed = false;
-            text = Tokens.Replace(text, m =>
+            text = Swap(text, Tokens, ref lines, m =>
             {
                 crossed |= DirectiveInside.IsMatch(m.Value);
                 return m.Groups[1].Success ? " " : m.Value;
             });
             unsure = crossed;
-            text = Escapes.Replace(text, m => ((char)Convert.ToInt32(m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value, 16)).ToString());
-            text = JoinedStrings.Replace(text, "");
-            text = Dots.Replace(text, ".");
-            text = Spaces.Replace(text, " ");
-            return Regex.Replace(text, @"@(?=[A-Za-z_])", "", RegexOptions.CultureInvariant, Timeout);
+            text = Swap(text, Escapes, ref lines, m => ((char)Convert.ToInt32(m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value, 16)).ToString());
+            text = Swap(text, JoinedStrings, ref lines, m => "");
+            text = Swap(text, Dots, ref lines, m => ".");
+            text = Swap(text, Spaces, ref lines, m => " ");
+            return Swap(text, AtNames, ref lines, m => "");
+        }
+
+        static readonly Regex AtNames = new Regex(@"@(?=[A-Za-z_])", RegexOptions.CultureInvariant, Timeout);
+
+        /// <summary>Regex.Replace that keeps track of which line everything came from.</summary>
+        static string Swap(string text, Regex regex, ref int[] lines, MatchEvaluator change)
+        {
+            if (lines == null) return regex.Replace(text, change);
+            var result = new StringBuilder(text.Length);
+            var kept = new List<int>(text.Length);
+            int at = 0;
+            foreach (Match m in regex.Matches(text))
+            {
+                result.Append(text, at, m.Index - at);
+                for (; at < m.Index; at++) kept.Add(lines[at]);
+                string now = change(m);
+                result.Append(now);
+                for (int i = 0; i < now.Length; i++) kept.Add(lines[m.Index + (now == m.Value ? i : Math.Max(0, m.Value.IndexOf(now[i])))]);
+                at = m.Index + m.Length;
+            }
+            result.Append(text, at, text.Length - at);
+            for (; at < text.Length; at++) kept.Add(lines[at]);
+            lines = kept.ToArray();
+            return result.ToString();
         }
 
         /// <summary>Pulls names (ASCII) and text constants (UTF-16, both alignments) out of a DLL.</summary>

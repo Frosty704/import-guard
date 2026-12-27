@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.0 (2026-12-27)
+- **Paranoid** button: point at a `.cs` file to see its imports and every line that could possibly be misused, with line numbers. Click the file for the whole list.
+
 ## 1.4.0 (2026-12-27)
 - Import into the folder you dropped the package on, or any other folder in `Assets`.
 - Leave out folders you don't need, such as the maker's name.
