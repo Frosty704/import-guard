@@ -1,7 +1,7 @@
 {
   "name": "dev.frosty704.import-guard",
   "displayName": "Import Guard",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "unity": "2022.3",
   "description": "A safer .unitypackage import window: finds dangerous code first, filters by file type, avoids GUID clashes and imports several packages at once.",
   "author": {

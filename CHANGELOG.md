@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.1 (2026-12-28)
+- Paranoid mode no longer lists SPS sockets as internet, or the words "Ping" and "Clipboard" in ordinary text.
+
 ## 1.5.0 (2026-12-27)
 - **Paranoid** button: point at a `.cs` file to see its imports and every line that could possibly be misused, with line numbers. Click the file for the whole list.
 
