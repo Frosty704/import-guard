@@ -24,6 +24,7 @@ namespace ImportGuard
         static List<string> s_problems;
         static HashSet<string> s_brought; // Places the packages before this one have filled.
         static List<KeyValuePair<PackageFile, Dictionary<string, string>>> s_check;
+        static List<KeyValuePair<string, string>> s_parents; // Imported prefabs and the IDs they are built on.
         static int s_done;
         static bool s_unityBusy;
         static double s_startedAt;
@@ -47,6 +48,7 @@ namespace ImportGuard
             s_problems = new List<string>();
             s_brought = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             s_check = new List<KeyValuePair<PackageFile, Dictionary<string, string>>>();
+            s_parents = packages.SelectMany(p => p.Files).Where(Wanted).SelectMany(f => f.Parents.Select(p => new KeyValuePair<string, string>(f.FinalPath, s_maps[f.Package] != null && s_maps[f.Package].TryGetValue(p.Id, out var id) ? id : p.Id))).ToList();
             s_done = 0;
             s_unityBusy = false;
             EditorApplication.update += Next;
@@ -246,11 +248,13 @@ namespace ImportGuard
             {
                 if (s_check.Count > 0) Verify();
                 if (Directory.Exists(Changed)) Directory.Delete(Changed, true);
+                var broken = s_parents.Where(p => File.Exists(p.Key) && !Missing.InProject(p.Value)).Select(p => p.Key).Distinct().ToList();
+                if (broken.Count > 0) Debug.LogWarning($"[Import Guard] {broken.Count} imported file(s) use a prefab or model your project doesn't have, so they are broken or incomplete. The package didn't bring it. If it has a patcher, run that. Otherwise import the original avatar or asset first.\n" + string.Join("\n", broken));
             }
             catch (Exception e) { Debug.LogException(e); s_problems.Add("The result could not be checked: " + e.Message); }
 
             var problems = s_problems;
-            s_all = null; s_waiting = null; s_maps = null; s_problems = null; s_check = null; s_brought = null;
+            s_all = null; s_waiting = null; s_maps = null; s_problems = null; s_check = null; s_brought = null; s_parents = null;
             Plan.Mode = Duplicates.Normal;
             Place.Reset();
             if (problems.Count > 0)

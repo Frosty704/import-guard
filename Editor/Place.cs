@@ -146,11 +146,21 @@ namespace ImportGuard
         static readonly Regex Mention = new Regex(@"Assets[/\\]{1,2}[^""'<>|*?:;\x00-\x1f]{2,200}", RegexOptions.CultureInvariant);
         static readonly Regex Include = new Regex(@"#include(?:_with_pragmas)?\s+""([^""]+)""", RegexOptions.CultureInvariant);
 
+        // "Creator" + Path.DirectorySeparatorChar + "Model.fbx", and Path.Combine("Creator", "Model.fbx").
+        static readonly Regex Separator = new Regex(@"""\s*\+\s*(?:System\.IO\.)?Path\.(?:Alt)?DirectorySeparatorChar\s*\+\s*@?""", RegexOptions.CultureInvariant);
+        static readonly Regex Combine = new Regex(@"\bPath\.Combine\s*\([^()]*\)", RegexOptions.CultureInvariant);
+        static readonly Regex Comma = new Regex(@"""\s*,\s*@?""", RegexOptions.CultureInvariant);
+        static readonly Regex Quoted = new Regex(@"""([^""\r\n<>|*?:;]*[/\\][^""\r\n<>|*?:;]*)""", RegexOptions.CultureInvariant);
+
+        /// <summary>Whether a path is one of these places or inside one. Folders directly in Assets don't count, as their names are too common.</summary>
+        public static bool Names(string path, HashSet<string> places) => path.Count(c => c == '/') > 1 && (places.Contains(path) || FoldersAbove(path).Skip(1).Any(places.Contains));
+
         /// <summary>Reads the places a code file names.</summary>
         /// <param name="includes">Shader includes that are relative to the file.</param>
-        public static List<string> Mentions(PackageFile f, out List<string> includes)
+        public static List<string> Mentions(PackageFile f, out List<string> includes, out List<string> relative)
         {
             includes = new List<string>();
+            relative = new List<string>();
             var found = new List<string>();
             if (f.Type != ".cs" && f.Type != ".dll" && !ShaderCode.Contains(f.Type) || !File.Exists(f.Source)) return found;
             var bytes = File.ReadAllBytes(f.Source);
@@ -161,6 +171,17 @@ namespace ImportGuard
                 texts.Add(Encoding.Unicode.GetString(bytes, 1, Math.Max(0, bytes.Length - 1)));
             }
             foreach (string text in texts) foreach (Match m in Mention.Matches(text)) found.Add(Regex.Replace(m.Value, @"[/\\]+", "/").Trim().TrimEnd('/'));
+            if (f.Type == ".cs")
+            {
+                string joined = Combine.Replace(Separator.Replace(texts[0], "/"), m => Comma.Replace(m.Value, "/"));
+                foreach (Match m in Quoted.Matches(joined))
+                {
+                    string path = Regex.Replace(m.Groups[1].Value, @"[/\\]+", "/").Trim().Trim('/');
+                    if (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase)) found.Add(path);
+                    else if (path.Contains("/")) relative.Add("Assets/" + path);
+                }
+                relative = relative.Distinct().ToList();
+            }
             if (ShaderCode.Contains(f.Type))
                 foreach (Match m in Include.Matches(texts[0]))
                     if (!m.Groups[1].Value.StartsWith("Assets/") && !m.Groups[1].Value.StartsWith("Packages/")) includes.Add(m.Groups[1].Value);
@@ -180,6 +201,7 @@ namespace ImportGuard
 
             foreach (var f in files.Where(f => f.Ticked && !f.IsFolder))
                 if (f.Mentions.Any(m => oldPlaces.Contains(m) || FoldersAbove(m).Any(oldPlaces.Contains))
+                    || f.Relative.Any(r => Names(r, oldPlaces))
                     || f.Includes.Any(i => newPlaces.TryGetValue(Resolve(f.Original, i), out var now) && !now.Equals(Resolve(f.FinalPath, i), StringComparison.OrdinalIgnoreCase)))
                     result.Add(f);
             return result;

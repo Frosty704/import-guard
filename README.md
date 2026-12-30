@@ -80,6 +80,14 @@ Scripts, DLLs, shaders and U# programs can only exist once in a project, so a co
 
 A copied avatar still has the same VRChat blueprint ID. Detach it before uploading, or it replaces the original.
 
+### Prefabs with something missing
+Some packages don't bring everything their prefabs are built on. Unity then says "Missing Prefab Variant parent". The window warns about this before you import, and says what to do:
+- **You left it out:** which file to tick.
+- **It's an add-on:** import the original avatar or asset first. An original you imported as a **Separate copy** has new IDs, so add-ons can't find it.
+- **It has a patcher**, like many face tracking packages: which menu to run after the import, and where it expects the original model.
+
+Import Guard never runs a patcher itself.
+
 ## Everything else
 Imports started by scripts and files copied into `Assets` don't get a window. Red ones are moved to quarantine before Unity loads their code.
 

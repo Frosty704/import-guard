@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 (2026-12-30)
+- Warns before importing when a prefab is built on a file that isn't in the package or your project ("Missing Prefab Variant parent"). It says whether to tick something, import the original first, or run the package's patcher.
+- For packages with a patcher, it shows which menu to use and where the patcher expects the original model.
+- Also logs a warning after the import when prefabs are still broken.
+- Notices scripts that look for files in fixed folders when they build the path from pieces.
+
 ## 1.5.1 (2026-12-28)
 - Paranoid mode no longer lists SPS sockets as internet, or the words "Ping" and "Clipboard" in ordinary text.
 

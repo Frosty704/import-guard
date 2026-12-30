@@ -21,7 +21,7 @@ namespace ImportGuard
         HashSet<PackageFile> _new;
         int _emptyLinks; // Ticked files that use a file you left out and don't have.
         List<PackageFile> _lost = new List<PackageFile>(); // Ticked code that looks for files in their old place.
-        string _droppedOn, _goesTo, _goesNote, _targetWarning;
+        string _droppedOn, _goesTo, _goesNote, _targetWarning, _missing;
         List<List<string>> _chains = new List<List<string>>();
         Action _later; // Changes to the layout wait for the next one, or Unity's GUI gets confused halfway.
         Vector2 _chainScroll;
@@ -127,6 +127,7 @@ namespace ImportGuard
         {
             _lost = Place.Lost(_files);
             _targetWarning = Place.TargetWarning(_files);
+            _missing = Missing.Find(_files).Text(Place.Changed);
             var wanted = _files.Where(f => Importer.Wanted(f) && f.Type != PackageFile.Settings).ToList();
             var yours = wanted.Where(f => f.Exists && f.Outcome == Outcome.Normal).ToList();
             var stay = wanted.Except(yours).Where(f => Place.IsFixed(f.Original)).ToList();
@@ -354,6 +355,7 @@ namespace ImportGuard
                     if (_goesNote.Length > 0) GUILayout.Label(_goesNote, EditorStyles.wordWrappedMiniLabel);
                 }
             }
+            if (_missing != null) EditorGUILayout.HelpBox(_missing, MessageType.Warning);
             if (_targetWarning != null) EditorGUILayout.HelpBox(_targetWarning, MessageType.Warning);
             if (_lost.Count > 0)
                 EditorGUILayout.HelpBox($"{_lost.Count} code file{S(_lost.Count)} look{(_lost.Count == 1 ? "s" : "")} for other files by their folder, and may not find them in the new place: {string.Join(", ", _lost.Take(3).Select(f => Place.Name(f.Path)))}{(_lost.Count > 3 ? "..." : "")}. The package's own place is safer for this one.", MessageType.Warning);

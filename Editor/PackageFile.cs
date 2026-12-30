@@ -48,10 +48,16 @@ namespace ImportGuard
         /// <summary>Every ID mentioned in this file or its import settings.</summary>
         public List<string> References => _references ??= Ids.Find(Source, Type);
 
-        List<string> _mentions, _includes;
+        List<Missing.Parent> _parents;
+        /// <summary>Prefabs this prefab or scene is built on.</summary>
+        public List<Missing.Parent> Parents => _parents ??= Missing.ParentsOf(Source, Type);
+
+        List<string> _mentions, _includes, _relative;
         /// <summary>Places in Assets that this code file names.</summary>
-        public List<string> Mentions => _mentions ??= Place.Mentions(this, out _includes);
+        public List<string> Mentions => _mentions ??= Place.Mentions(this, out _includes, out _relative);
         public List<string> Includes => Mentions == null ? null : _includes;
+        /// <summary>Paths in a script that leave out "Assets/", which is added here. Many of them are something else, like a menu.</summary>
+        public List<string> Relative => Mentions == null ? null : _relative;
 
         Task<Audit> _audit;
         /// <summary>For paranoid mode. Null while it is still being read in the background.</summary>
